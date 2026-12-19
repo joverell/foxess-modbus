@@ -46,7 +46,8 @@ _LOGGER = logging.getLogger(__name__)
 SUPPORTED_MODELS: list[str] = [
     MODEL_AUTO_DETECT,
     "KH Series (KH7 - KH10.5)",
-    "H3 Series (H3 / H3 Smart / AC3)",
+    "H3 Smart Series (H3-Smart / P3-SH)",
+    "H3 Series (H3 / AC3)",
     "H3-Pro Series (15kW - 30kW)",
     "H1 / AC1 Series",
 ]

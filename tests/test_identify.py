@@ -22,6 +22,9 @@ def test_identify_model_from_serial():
     assert identify_model("60HA60123456789") == "H1"
     assert identify_model("60AB36123456789") == "H1"
 
+    # H3 Smart models
+    assert identify_model("60HD15123456789") == "H3_SMART"
+
     # H3 / AC3 models
     assert identify_model("60PB10123456789") == "H3"
     assert identify_model("60PA80123456789") == "H3"

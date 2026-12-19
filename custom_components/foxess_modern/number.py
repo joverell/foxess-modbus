@@ -464,6 +464,8 @@ def get_max_inverter_power(device: Any) -> float:
     ).upper()
     if "PRO" in name or "H3-PRO" in name or "30" in name:
         return 30000.0
+    if "SMART" in name:
+        return 15000.0
     if "H3" in name or "AC3" in name:
         return 12000.0
     if "KH" in name:

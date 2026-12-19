@@ -33,15 +33,15 @@ def get_migratable_keys_for_model(
     ]
 
     model_upper = (model or "").upper()
-    if "KH" in model_upper:
-        # KH Series has 4 MPPT strings
+    if "KH" in model_upper or "SMART" in model_upper:
+        # KH and H3 Smart Series have 4 MPPT strings
         keys.extend(
             [
                 ("pv3_power", "PV3 Power", "sensor"),
                 ("pv4_power", "PV4 Power", "sensor"),
             ]
         )
-    elif "H3-PRO" in model_upper or "H3_PRO" in model_upper or "15KW" in model_upper or "30KW" in model_upper:
+    elif "H3-PRO" in model_upper or "H3_PRO" in model_upper or "30KW" in model_upper:
         # H3-Pro Series has 6 MPPT strings
         keys.extend(
             [

@@ -506,7 +506,47 @@ THREE_PHASE_GRID_DESCRIPTIONS: tuple[FoxessSensorDescription, ...] = (
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfPower.WATT,
-        value_fn=lambda dev: getattr(dev.grid, "grid_power_total", None),
+        value_fn=lambda dev: (
+            val
+            if isinstance((val := getattr(dev.grid, "ct_meter_power", None)), (int, float))
+            else getattr(dev.grid, "grid_power_total", None)
+        ),
+    ),
+)
+
+# Extended three-phase metering sensors (H3 Smart, H3-Pro)
+THREE_PHASE_EXTENDED_GRID_DESCRIPTIONS: tuple[FoxessSensorDescription, ...] = (
+    FoxessSensorDescription(
+        key="house_load_power",
+        name="House Load Power",
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfPower.WATT,
+        value_fn=lambda dev: getattr(dev.grid, "load_power", None),
+    ),
+    FoxessSensorDescription(
+        key="grid_ct_meter_power",
+        name="Grid CT Meter Power",
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfPower.WATT,
+        value_fn=lambda dev: getattr(dev.grid, "ct_meter_power", None),
+    ),
+    FoxessSensorDescription(
+        key="grid_import_power",
+        name="Grid Import Power",
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfPower.WATT,
+        value_fn=lambda dev: getattr(dev.grid, "grid_import_power", 0.0),
+    ),
+    FoxessSensorDescription(
+        key="grid_export_power",
+        name="Grid Export Power",
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfPower.WATT,
+        value_fn=lambda dev: getattr(dev.grid, "grid_export_power", 0.0),
     ),
 )
 
@@ -861,6 +901,8 @@ async def async_setup_entry(
     # 4. Check for three-phase vs single-phase grid metering and EPS capabilities
     if hasattr(device.grid, "voltage_r"):
         descriptions.extend(THREE_PHASE_GRID_DESCRIPTIONS)
+        if hasattr(device.grid, "ct_meter_power"):
+            descriptions.extend(THREE_PHASE_EXTENDED_GRID_DESCRIPTIONS)
         if hasattr(device.grid, "eps_power_total"):
             descriptions.extend(THREE_PHASE_EPS_DESCRIPTIONS)
     elif hasattr(device.grid, "voltage"):
