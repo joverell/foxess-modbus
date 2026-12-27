@@ -87,29 +87,42 @@ class FoxessDataUpdateCoordinator(DataUpdateCoordinator[UpdateReport]):
                 return await self._do_update_data()
         return await self._do_update_data()
 
+    async def _handle_poll_failure(self) -> None:
+        """Track consecutive poll failures, back off pacing, and recycle wedged links."""
+        self._timeouts += 1
+        unit = getattr(self.device, "modbus_unit", None)
+        if unit and hasattr(unit, "set_message_spacing"):
+            # Back off pacing to 400ms to allow saturated transceiver buffers to clear
+            unit.set_message_spacing(0.40)
+        if self._timeouts >= 3:
+            # Serial-to-network bridge wedged, recycle link
+            if unit and hasattr(unit, "disconnect"):
+                _LOGGER.warning(
+                    "Link unresponsive after %d consecutive failures: recycling Modbus connection",
+                    self._timeouts,
+                )
+                await unit.disconnect()
+
     async def _do_update_data(self) -> UpdateReport:
         """Execute update method and handle errors."""
         try:
             report: UpdateReport = await self._update_method()
-        except ModbusTimeoutError as err:
-            self._timeouts += 1
-            unit = getattr(self.device, "modbus_unit", None)
-            if unit and hasattr(unit, "set_message_spacing"):
-                # Back off pacing to 400ms to allow saturated transceiver buffers to clear
-                unit.set_message_spacing(0.40)
-            if self._timeouts >= 3:
-                # Serial-to-network bridge wedged, recycle link
-                if unit and hasattr(unit, "disconnect"):
-                    _LOGGER.warning(
-                        "Link unresponsive after %d consecutive timeouts: recycling Modbus connection",
-                        self._timeouts,
-                    )
-                    await unit.disconnect()
+        except (ModbusTimeoutError, TimeoutError, OSError) as err:
+            await self._handle_poll_failure()
             raise UpdateFailed(str(err)) from err
         except ModbusError as err:
+            await self._handle_poll_failure()
             raise UpdateFailed(str(err)) from err
         except Exception as err:
+            await self._handle_poll_failure()
             raise UpdateFailed(f"Unexpected error communicating with FoxESS: {err}") from err
+
+        if not report.updated:
+            await self._handle_poll_failure()
+            errors = list(report.failed.values())
+            raise UpdateFailed(
+                f"no sub-system answered: {errors[0] if errors else 'unknown'}"
+            )
 
         if self._timeouts > 0:
             unit = getattr(self.device, "modbus_unit", None)
@@ -117,12 +130,6 @@ class FoxessDataUpdateCoordinator(DataUpdateCoordinator[UpdateReport]):
                 # Restore nominal 300ms pacing upon successful communication
                 unit.set_message_spacing(0.30)
         self._timeouts = 0
-
-        if not report.updated:
-            errors = list(report.failed.values())
-            raise UpdateFailed(
-                f"no sub-system answered: {errors[0] if errors else 'unknown'}"
-            )
 
         # Log newly failing sub-systems
         newly_failed = sorted(report.failed.keys() - self._failed_subsystems)
@@ -132,5 +139,8 @@ class FoxessDataUpdateCoordinator(DataUpdateCoordinator[UpdateReport]):
                 newly_failed,
             )
         self._failed_subsystems = frozenset(report.failed)
+
+        if self._is_fast_poll and hasattr(self.device, "async_refresh_remote_heartbeat"):
+            await self.device.async_refresh_remote_heartbeat()
 
         return report

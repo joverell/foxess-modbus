@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
@@ -18,6 +20,10 @@ from .pv import FoxessKH10PV
 
 if TYPE_CHECKING:
     from modbus_connection import ModbusUnit
+
+_LOGGER = logging.getLogger(__name__)
+DEFAULT_REMOTE_TIMEOUT_SEC = 600
+REMOTE_HEARTBEAT_INTERVAL_SEC = 30.0
 
 
 class FoxessKH10Inverter(FoxessDevice):
@@ -50,6 +56,7 @@ class FoxessKH10Inverter(FoxessDevice):
 
         self._readings: tuple[str, ...] = ("pv", "battery", "bms", "energy", "grid", "inverter")
         self._settings: tuple[str, ...] = ("control", "versions")
+        self._last_remote_heartbeat: float = 0.0
 
     async def _async_setup(self) -> None:
         """Perform initial setup or validation if needed."""
@@ -127,7 +134,7 @@ class FoxessKH10Inverter(FoxessDevice):
         self,
         power_w: int,
         max_soc: int = 100,
-        timeout_sec: int = 3600,
+        timeout_sec: int = DEFAULT_REMOTE_TIMEOUT_SEC,
     ) -> None:
         """Command the inverter to force charge the battery at a target power (W)."""
         power_w = abs(power_w)
@@ -144,7 +151,12 @@ class FoxessKH10Inverter(FoxessDevice):
             await self.modbus_unit.write_register(44000, 1)
         except Exception as err:
             _LOGGER.debug("Register 44000 remote_enable write framing note: %s", err)
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.35)
+        try:
+            await self.modbus_unit.write_register(44001, timeout_sec)
+        except Exception as err:
+            _LOGGER.debug("Register 44001 remote_timeout refresh note: %s", err)
+        await asyncio.sleep(0.35)
         try:
             await self.modbus_unit.write_register(44002, (-power_w) & 0xFFFF)
         except Exception as err:
@@ -152,12 +164,13 @@ class FoxessKH10Inverter(FoxessDevice):
         self.control.remote_enable = 1
         self.control.remote_timeout = timeout_sec
         self.control.remote_active_power = -power_w
+        self._last_remote_heartbeat = time.monotonic()
 
     async def async_set_force_discharge(
         self,
         power_w: int,
         min_soc: int = 10,
-        timeout_sec: int = 3600,
+        timeout_sec: int = DEFAULT_REMOTE_TIMEOUT_SEC,
     ) -> None:
         """Command the inverter to force export from the battery at a target power (W)."""
         power_w = abs(power_w)
@@ -174,7 +187,12 @@ class FoxessKH10Inverter(FoxessDevice):
             await self.modbus_unit.write_register(44000, 1)
         except Exception as err:
             _LOGGER.debug("Register 44000 remote_enable write framing note: %s", err)
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.35)
+        try:
+            await self.modbus_unit.write_register(44001, timeout_sec)
+        except Exception as err:
+            _LOGGER.debug("Register 44001 remote_timeout refresh note: %s", err)
+        await asyncio.sleep(0.35)
         try:
             await self.modbus_unit.write_register(44002, power_w & 0xFFFF)
         except Exception as err:
@@ -182,6 +200,33 @@ class FoxessKH10Inverter(FoxessDevice):
         self.control.remote_enable = 1
         self.control.remote_timeout = timeout_sec
         self.control.remote_active_power = power_w
+        self._last_remote_heartbeat = time.monotonic()
+
+    async def async_refresh_remote_heartbeat(self) -> None:
+        """Refresh KH10 remote-control timeout while Force Charge/Discharge is active.
+
+        Called on the fast poll cycle by FoxessDataUpdateCoordinator. Refreshes
+        every ~30s so the inverter's default remote timeout cannot expire
+        mid-session, while still failing safe if HA stops polling.
+        """
+        if getattr(self.control, "remote_enable", 0) != 1:
+            return
+        now = time.monotonic()
+        if now - self._last_remote_heartbeat < REMOTE_HEARTBEAT_INTERVAL_SEC:
+            return
+        timeout_sec = int(getattr(self.control, "remote_timeout", 0) or DEFAULT_REMOTE_TIMEOUT_SEC)
+        power_w = int(getattr(self.control, "remote_active_power", 0) or 0)
+        try:
+            await self.modbus_unit.write_register(44001, timeout_sec)
+            await asyncio.sleep(0.35)
+            await self.modbus_unit.write_register(44000, 1)
+            await asyncio.sleep(0.35)
+            await self.modbus_unit.write_register(44001, timeout_sec)
+            await asyncio.sleep(0.35)
+            await self.modbus_unit.write_register(44002, power_w & 0xFFFF)
+            self._last_remote_heartbeat = time.monotonic()
+        except Exception as err:
+            _LOGGER.warning("Failed to refresh FoxESS KH10 remote heartbeat: %s", err)
 
     async def async_clear_overrides(self) -> None:
         """Cancel remote active power override and revert to standard Self-Use operation."""
@@ -193,4 +238,5 @@ class FoxessKH10Inverter(FoxessDevice):
         self.control.remote_enable = 0
         self.control.remote_timeout = 0
         self.control.remote_active_power = 0
+        self._last_remote_heartbeat = 0.0
         await self.control.write("raw_work_mode", int(WorkMode.SELF_USE))

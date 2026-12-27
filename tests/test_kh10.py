@@ -203,3 +203,50 @@ async def test_kh10_read_raw(kh10_unit):
     assert holding[39070] == 3805
     assert 31024 in holding  # Battery SOC
     assert holding[31024] == 85
+
+
+@pytest.mark.asyncio
+async def test_kh10_energy_read_spans_bounded(kh10_unit):
+    """Verify KH10 energy reads stay within 6 registers to prevent AUX UART FIFO corruption."""
+    inverter = FoxessKH10Inverter(kh10_unit)
+    assert inverter.energy.max_span == 6
+    await inverter.async_update_readings()
+
+    assert kh10_unit.read_events
+    energy_events = [e for e in kh10_unit.read_events if 32000 <= e.address <= 32023]
+    assert len(energy_events) == 4
+    for event in energy_events:
+        assert event.count == 6
+    for event in kh10_unit.read_events:
+        assert event.count <= 8
+
+
+@pytest.mark.asyncio
+async def test_kh10_remote_heartbeat_no_bus_lock_deadlock(kh10_unit):
+    """Verify async_refresh_remote_heartbeat works cleanly without deadlocking on unit.bus_lock."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    lock = asyncio.Lock()
+    writes = []
+
+    async def locked_write(address, value):
+        async with lock:
+            writes.append((address, value))
+
+    kh10_unit.bus_lock = lock
+    kh10_unit.write_register = AsyncMock(side_effect=locked_write)
+
+    inverter = FoxessKH10Inverter(kh10_unit)
+    inverter.control.remote_enable = 1
+    inverter.control.remote_timeout = 600
+    inverter.control.remote_active_power = 5000
+    inverter._last_remote_heartbeat = 0.0
+
+    await asyncio.wait_for(inverter.async_refresh_remote_heartbeat(), timeout=5.0)
+    assert writes == [
+        (44001, 600),
+        (44000, 1),
+        (44001, 600),
+        (44002, 5000),
+    ]

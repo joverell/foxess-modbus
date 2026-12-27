@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,6 +33,8 @@ from . import FoxessConfigEntry
 from .const import CONF_MAPPINGS, LEGACY_DOMAIN
 from .coordinator import FoxessDataUpdateCoordinator
 from .migration import adopt_legacy_entity_id
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def format_version(val: Any, is_hex: bool = False) -> str | None:
@@ -987,6 +990,15 @@ class FoxessSensorEntity(CoordinatorEntity[FoxessDataUpdateCoordinator], SensorE
         self._device = device
         self._attr_unique_id = f"{serial}_{description.key}"
         self._attr_device_info = coordinator.device_info
+        self._last_valid_total: float | None = None
+        self._is_lifetime_energy_total = (
+            description.device_class == SensorDeviceClass.ENERGY
+            and description.state_class == SensorStateClass.TOTAL_INCREASING
+            and (
+                description.key.endswith("_total")
+                or description.key == "battery_throughput"
+            )
+        )
         raw_id = target_entity_id or suggested_object_id
         if raw_id:
             self.entity_id = raw_id if "." in raw_id else f"sensor.{raw_id}"
@@ -1018,7 +1030,24 @@ class FoxessSensorEntity(CoordinatorEntity[FoxessDataUpdateCoordinator], SensorE
             if not is_connected and (self.coordinator.data is None or self.coordinator.timeouts >= 2):
                 return "Disconnected"
             return "Connected"
-        return self.entity_description.value_fn(self._device)
+        val = self.entity_description.value_fn(self._device)
+        if self._is_lifetime_energy_total and isinstance(val, (int, float)):
+            fval = float(val)
+            if (
+                self._last_valid_total is not None
+                and self._last_valid_total > 0
+                and (fval == 0 or (self._last_valid_total - fval) > 1.0)
+            ):
+                _LOGGER.warning(
+                    "Ignoring anomalous downward drop on %s: %.2f -> %.2f kWh",
+                    self.entity_id or self.entity_description.key,
+                    self._last_valid_total,
+                    fval,
+                )
+                return None
+            if fval > 0 and (self._last_valid_total is None or fval >= self._last_valid_total):
+                self._last_valid_total = fval
+        return val
 
 
 class FoxessEnergySensor(CoordinatorEntity[FoxessDataUpdateCoordinator], RestoreSensor):

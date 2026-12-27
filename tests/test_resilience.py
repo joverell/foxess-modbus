@@ -53,6 +53,7 @@ async def test_coordinator_timeout_and_recycling():
     device.model = "KH10"
     device.modbus_unit = MagicMock()
     device.modbus_unit.disconnect = AsyncMock()
+    device.async_refresh_remote_heartbeat = AsyncMock()
 
     fail_call = AsyncMock(side_effect=ModbusTimeoutError("Transient timeout"))
     coordinator = FoxessDataUpdateCoordinator(
@@ -382,6 +383,82 @@ async def test_adaptive_transceiver_pacing():
     assert res is mock_report
     assert coord.timeouts == 0
     mock_unit.set_message_spacing.assert_called_with(0.30)
+
+
+def test_lifetime_energy_sensor_zero_drop_guard():
+    """Verify lifetime cumulative energy sensors ignore anomalous zero and backward drops."""
+    from custom_components.foxess_modern.sensor import HARDWARE_ENERGY_DESCRIPTIONS
+
+    coordinator = MagicMock()
+    coordinator.device_info = MagicMock()
+    desc = next(d for d in HARDWARE_ENERGY_DESCRIPTIONS if d.key == "battery_discharge_energy_total")
+    dev = MagicMock()
+    dev.energy.battery_discharge_energy_total = 6925.0
+
+    entity = FoxessSensorEntity(coordinator, desc, dev, "serial_123")
+    entity.entity_id = "sensor.battery_discharge_energy_total"
+
+    assert entity.native_value == 6925.0
+
+    # Zero drop is rejected (returns None -> HA records unknown, not a meter reset)
+    dev.energy.battery_discharge_energy_total = 0.0
+    assert entity.native_value is None
+
+    # Large backward drop is rejected
+    dev.energy.battery_discharge_energy_total = 6900.0
+    assert entity.native_value is None
+
+    # Normal monotonic advance succeeds
+    dev.energy.battery_discharge_energy_total = 6925.1
+    assert entity.native_value == 6925.1
+
+
+def test_sync_read_mbap_tid_validation_and_unframed_rejection():
+    """Verify _sync_read prefers exact MBAP TID framing and rejects unframed payload noise."""
+    import struct
+    from custom_components.foxess_modern.connection import ResilientModbusUnit
+
+    with patch("custom_components.foxess_modern.connection.ModbusConnection"):
+        unit = ResilientModbusUnit("127.0.0.1", 502, 247, timeout=0.2)
+        unit._message_spacing = 0.0
+
+    class FakeSocket:
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+            self._blocking = True
+
+        def setblocking(self, flag):
+            self._blocking = flag
+
+        def settimeout(self, _t):
+            pass
+
+        def sendall(self, _data):
+            pass
+
+        def recv(self, _n):
+            if not self._blocking:
+                raise BlockingIOError("nothing to purge")
+            if not self._chunks:
+                raise TimeoutError("no more data")
+            return self._chunks.pop(0)
+
+        def close(self):
+            pass
+
+    # Valid 2-register response with TID=1 (prepending unframed noise matching unit/fc/len)
+    noise = bytes([247, 3, 4, 0x00, 0x00, 0x00, 0x00])
+    good_frame = struct.pack(">HHHBBBHH", 1, 0, 7, 247, 3, 4, 0x0123, 0x0456)
+    fake = FakeSocket([noise + good_frame])
+    with patch.object(unit, "_get_socket", return_value=fake), patch("time.sleep"):
+        result = unit._sync_read(3, 32006, 2)
+    assert result == [0x0123, 0x0456]
+
+    # Pure unframed bytes (no MBAP header) must NOT be accepted
+    unframed_only = FakeSocket([noise])
+    with patch.object(unit, "_get_socket", return_value=unframed_only), patch("time.sleep"):
+        with pytest.raises(TimeoutError):
+            unit._sync_read(3, 32006, 2)
 
 
 

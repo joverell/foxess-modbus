@@ -10,13 +10,20 @@ from ..model import FoxessComponent
 class FoxessKH10Energy(FoxessComponent):
     """Inverter hardware cumulative and daily energy registers (holding 32000..32023).
 
-    max_gap is set to 0 to prevent block-reading across non-contiguous or sensitive registers
-    on FoxESS KH firmware.
+    Uses max_span = 6 with explicit 6-register ranges so every read covers two
+    [uint32 total, uint16 today] groups, preventing 9-register reads from
+    overflowing the FoxESS KH10 AUX UART FIFO and corrupting trailing registers.
     """
 
     register_space = "holding"
-    max_gap = 1
-    max_span = 10
+    register_ranges = (
+        (32000, 32005),  # Solar + Battery charge (6 regs)
+        (32006, 32011),  # Battery discharge + Grid export (6 regs)
+        (32012, 32017),  # Grid import + Total yield (6 regs)
+        (32018, 32023),  # Input energy + House load (6 regs)
+    )
+    max_gap = 0
+    max_span = 6
 
     # Solar generation (kWh)
     solar_energy_total = uint32(32000, scale=0.1, unit="kWh")

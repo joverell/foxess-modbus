@@ -168,7 +168,11 @@ class ResilientModbusUnit:
                 buf = b""
                 start = time.time()
                 expected_header = bytes([self.unit_id, fc, count * 2])
-                err_header = bytes([self.unit_id, fc | 0x80])
+                mbap_tid_expected = (
+                    struct.pack(">HHH", self._tid, 0, 3 + count * 2) + expected_header
+                )
+                mbap_expected = struct.pack(">HH", 0, 3 + count * 2) + expected_header
+                mbap_err = struct.pack(">HH", 0, 3) + bytes([self.unit_id, fc | 0x80])
 
                 while time.time() - start < self.timeout:
                     c = s.recv(1024)
@@ -176,17 +180,27 @@ class ResilientModbusUnit:
                         raise ConnectionResetError("Connection closed by peer")
                     buf += c
 
-                    err_idx = buf.find(err_header)
-                    if err_idx != -1 and len(buf) >= err_idx + 3:
-                        raise RuntimeError(f"Modbus exception: {buf[err_idx + 2]:#04x}")
-
-                    idx = buf.find(expected_header)
-                    if idx != -1:
-                        data_start = idx + 3
+                    t_idx = buf.find(mbap_tid_expected)
+                    if t_idx != -1:
+                        data_start = t_idx + 9
                         data_len = count * 2
                         if len(buf) >= data_start + data_len:
                             data_bytes = buf[data_start : data_start + data_len]
                             return list(struct.unpack(f">{count}H", data_bytes))
+
+                    m_idx = buf.find(mbap_expected)
+                    if m_idx >= 2:
+                        data_start = m_idx + 7
+                        data_len = count * 2
+                        if len(buf) >= data_start + data_len:
+                            data_bytes = buf[data_start : data_start + data_len]
+                            return list(struct.unpack(f">{count}H", data_bytes))
+
+                    err_idx = buf.find(mbap_err)
+                    if err_idx != -1 and len(buf) >= err_idx + 7:
+                        exc_code = buf[err_idx + 6]
+                        if 1 <= exc_code <= 0x0B:
+                            raise RuntimeError(f"Modbus exception: {exc_code:#04x}")
 
                 self._close_socket()
                 time.sleep(0.1)
@@ -214,7 +228,7 @@ class ResilientModbusUnit:
                 buf = b""
                 start = time.time()
                 expected_echo = bytes([self.unit_id, 6, address >> 8, address & 0xFF, value >> 8, value & 0xFF])
-                err_header = bytes([self.unit_id, 6 | 0x80])
+                mbap_err = struct.pack(">HH", 0, 3) + bytes([self.unit_id, 6 | 0x80])
 
                 while time.time() - start < self.timeout:
                     c = s.recv(1024)
@@ -222,12 +236,14 @@ class ResilientModbusUnit:
                         raise ConnectionResetError("Connection closed by peer")
                     buf += c
 
-                    err_idx = buf.find(err_header)
-                    if err_idx != -1 and len(buf) >= err_idx + 3:
-                        raise RuntimeError(f"Modbus exception: {buf[err_idx + 2]:#04x}")
-
                     if expected_echo in buf:
                         return
+
+                    err_idx = buf.find(mbap_err)
+                    if err_idx != -1 and len(buf) >= err_idx + 7:
+                        exc_code = buf[err_idx + 6]
+                        if 1 <= exc_code <= 0x0B:
+                            raise RuntimeError(f"Modbus exception: {exc_code:#04x}")
                 if len(buf) > 0:
                     return
             except (OSError, ConnectionResetError, BrokenPipeError):
@@ -349,6 +365,7 @@ class ResilientModbusUnit:
 
     def set_message_spacing(self, seconds: float) -> None:
         """Set minimum pacing interval between requests."""
+        self._message_spacing = seconds
         self._unit.set_message_spacing(seconds)
 
     def require_timeout(self, seconds: float | None) -> None:
